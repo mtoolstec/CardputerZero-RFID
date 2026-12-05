@@ -613,6 +613,14 @@ public:
     {
         std::vector<TransportEndpoint> result;
 #if defined(__linux__)
+        // ── Grove power-up sequence ─────────────────────────────────────────
+        // Isolate the Grove pins (UART position) BEFORE enabling the 5V rail.
+        // An unpowered module plugged into the Grove connector back-loads
+        // SDA/SCL and stalls the whole I2C1 bus, which makes the rail-enable
+        // write to the IO expander fail — the module then can never power up.
+        // Order matters: isolate → 5V on → switch the mux to I2C1.
+        grove_gpio_enable_bcm(4, false);
+
         // Enable the dedicated Grove 5V rail exposed by the device-tree LED.
         set_grove_5v(true);
 
@@ -650,6 +658,7 @@ public:
         // 0x6a is the onboard IMU — NOT an NFC device, intentionally excluded.
         static const std::pair<uint8_t, const char*> probe_addrs[] = {
             {0x24, "PN532"},
+            {0x28, "RFID2 Unit"},
             {0x50, "NFC Unit"},
             {0x48, "GroveNFC"},
         };

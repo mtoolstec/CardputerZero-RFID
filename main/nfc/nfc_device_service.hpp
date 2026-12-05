@@ -1301,10 +1301,15 @@ public:
 
                 // First I2C connect: force a short Grove power-cycle to recover
                 // from stale peripheral state after previous EMU/reader mode.
+                // Isolate the Grove pins first: an unpowered module back-loads
+                // SDA/SCL and stalls I2C1, which would make the rail-enable
+                // write fail and leave the module unpowered forever.
+                NfcTransportFactory::grove_gpio_enable_bcm(4, false);
                 NfcTransportFactory::set_grove_5v(false);
                 std::this_thread::sleep_for(std::chrono::milliseconds(150));
-                NfcTransportFactory::grove_gpio_enable_bcm(4, true);
                 NfcTransportFactory::set_grove_5v(true);
+                std::this_thread::sleep_for(std::chrono::milliseconds(350));
+                NfcTransportFactory::grove_gpio_enable_bcm(4, true);
                 std::this_thread::sleep_for(std::chrono::milliseconds(500));
 
                 i2c_device_ = std::make_unique<I2cGroveNfcDevice>();
@@ -2064,6 +2069,11 @@ public:
         if (kind == DeviceKind::NFCUnit) {
             return {ProtocolKind::Iso14443A, ProtocolKind::Iso15693};
         }
+        if (kind == DeviceKind::Rfid2Unit) {
+            // WS1850S/MFRC522 frontend: ISO14443A (MIFARE/NTAG/Ultralight)
+            // read/write; ISO14443B is detection-only.
+            return {ProtocolKind::Iso14443A};
+        }
         if (kind == DeviceKind::UHFReader) {
             return {ProtocolKind::Unknown};
         }
@@ -2254,8 +2264,8 @@ public:
             if (error) *error = "Scan/dump running";
             return false;
         }
-        if (kind != DeviceKind::NFCUnit) {
-            if (error) *error = "Only NFC Unit supports tag write";
+        if (kind != DeviceKind::NFCUnit && kind != DeviceKind::Rfid2Unit) {
+            if (error) *error = "Only NFC Unit/RFID2 Unit supports tag write";
             return false;
         }
         if (!i2c_dev || !i2c_dev->is_open()) {
@@ -2643,7 +2653,8 @@ public:
             if (error) *error = "Scan/dump running";
             return false;
         }
-        if (kind == DeviceKind::NFCUnit || kind == DeviceKind::GroveNFC) {
+        if (kind == DeviceKind::NFCUnit || kind == DeviceKind::GroveNFC ||
+            kind == DeviceKind::Rfid2Unit) {
             if (!i2c_dev || !i2c_dev->is_open()) {
                 if (error) *error = "I2C device not connected";
                 return false;
@@ -2711,7 +2722,8 @@ public:
         const bool i2c_connected = (i2c_device_ && i2c_device_->is_open() &&
                                     (connection_.endpoint.kind == TransportKind::I2cBus ||
                                      connection_.device_kind == DeviceKind::NFCUnit ||
-                                     connection_.device_kind == DeviceKind::GroveNFC));
+                                     connection_.device_kind == DeviceKind::GroveNFC ||
+                                     connection_.device_kind == DeviceKind::Rfid2Unit));
         const bool spi_connected = (spi_device_ && spi_device_->is_open() &&
                                     connection_.endpoint.kind == TransportKind::SpiBus);
         const bool transport_connected = (transport_ && transport_->is_open());
@@ -2720,7 +2732,8 @@ public:
             scan_.status = "No device";
             const bool i2c_expected = (connection_.endpoint.kind == TransportKind::I2cBus ||
                                        connection_.device_kind == DeviceKind::NFCUnit ||
-                                       connection_.device_kind == DeviceKind::GroveNFC);
+                                       connection_.device_kind == DeviceKind::GroveNFC ||
+                                       connection_.device_kind == DeviceKind::Rfid2Unit);
             const bool spi_expected = (connection_.endpoint.kind == TransportKind::SpiBus);
             scan_.error = spi_expected  ? "Connect SPI device first"
                         : i2c_expected  ? "Connect I2C device first"
