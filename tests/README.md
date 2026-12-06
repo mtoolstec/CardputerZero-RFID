@@ -1,3 +1,57 @@
+Grove I2C supply / U216 open regression
+
+`grove_power_test.cpp` checks mux isolation before power-off, power-on settling
+before reconnection, and every failed mux/supply step. `nfc_i2c_open_test.cpp`
+uses Linux linker wrappers to assert that U216 open sends only the read-only
+`7F` IC identity transaction, accepts ST25R3916 and ST25R3916B, rejects invalid
+identities and incomplete transfers, and does not use stale `errno` or a raw-read
+fallback for GroveNFC firmware reads. GroveNFC firmware reads retry boot-time
+NACKs for at most one second; the test covers delayed readiness and retry limits.
+Both are included in `tools/run_tests.py`.
+
+Hardware reproduction on CardputerZero with U216 at `/dev/i2c-1:0x50`:
+keeping Grove mux in I2C mode while cycling Grove 5V made both U216 and the
+onboard keyboard (`0x34`) fail with I2C errors and caused bq27220 errors. Switching
+`grove_fun` off before removing power, waiting for power to settle, then switching
+it on restored keyboard and U216 (IC identity `2A`); driver open and reader init
+succeeded with no board I2C errors during that cycle. The same isolation is needed
+on app exit, so an unpowered module does not disrupt APPLaunch or the next start.
+The fixed app was then tested on `pi@192.168.0.123` with three launches/exits
+and six connections through the actual Read-tab menu. Every connection reported
+`device=NFC Unit transport=I2C endpoint=/dev/i2c-1:0x50`; after every exit the mux
+and Grove supply were both off and the keyboard remained readable. The kernel
+reported zero keyboard, battery or GPIO-expander I2C errors during those cycles.
+All 11 suites in `tools/run_tests.py` also passed on this device.
+The running device tree on this machine sets both `grove_fun` and
+`grove_5v_out` to `default-state = "off"`, with active-high GPIO controls.
+APPLaunch separately performs synchronous battery reads before its startup
+animation/home screen; a bad shared bus could delay that stage. No equivalent
+Grove power cycle was found in its local startup sources. Its startup stage is
+outside this RFID patch, and a full OS cold boot was not tested here.
+This does not establish that every reported physical white boot screen has the
+same cause; framebuffer captures cannot prove the panel is updating physically.
+
+Comparison device `wilson@192.168.0.119` (2026-12-06): gh0st 0.6.0,
+kernel `6.18.60+rpt-rpi-v8`, RFID build `597132c_Nov 30 2026 16:45:03`.
+Its currently attached interface responds at `0x48` (GroveNFC firmware `6A10`),
+with no response at U216's raw-ST25R `0x50` address. Twenty consecutive reads
+each of GroveNFC firmware, keyboard `0x34`, and battery SOC `0x55` succeeded.
+The kernel ring buffer contained no corresponding keyboard/battery/GPIO-expander
+I2C errors. I2C1 is 100 kHz and the Grove mux/supply default off on both machines.
+The existing RFID sandbox process group was stopped (`T`), with an I2C fd open;
+this is a stopped process, not evidence of a blocked I2C ioctl. Its installed app,
+Grove power/routing and process pause state were left unchanged. No power cycle,
+foreground UI connection test or OS reboot was performed on this device, so these
+observations do not validate the old app's U216 power-cycle behavior.
+
+Subsequent authorized upgrade trial on this device found that GroveNFC firmware
+`6A10` NACKed at 500/600 ms after power-on, then returned firmware `6A10` (wire bytes
+`10 6A`) at about 700 ms in three measured cycles. Discovery now waits 800 ms;
+open retries its firmware register for at most one second. After this correction,
+the fixed app passed three launches/exits and six real Read-menu connections to
+`/dev/i2c-1:0x48`, with keyboard reads succeeding throughout and the mux/supply
+off after each exit. The gh0st desktop was restored after testing.
+
 CAP shared-supply and panel-mode regression
 
 Host-only tests (no hardware access):

@@ -1299,13 +1299,18 @@ public:
                     return false;
                 }
 
-                // First I2C connect: force a short Grove power-cycle to recover
-                // from stale peripheral state after previous EMU/reader mode.
-                NfcTransportFactory::set_grove_5v(false);
-                std::this_thread::sleep_for(std::chrono::milliseconds(150));
-                NfcTransportFactory::grove_gpio_enable_bcm(4, true);
-                NfcTransportFactory::set_grove_5v(true);
-                std::this_thread::sleep_for(std::chrono::milliseconds(500));
+                // Close any previous reader before isolating/cycling Grove.
+                // A failed setup must not leave a usable stale I2C fd behind.
+                i2c_device_.reset();
+                // Isolate Grove before cycling its supply: an unpowered U216
+                // otherwise disrupts the shared keyboard/battery I2C bus.
+                if (!NfcTransportFactory::cycle_grove_i2c_power()) {
+                    connection_.connected = false;
+                    connection_.device_kind = DeviceKind::NotConnected;
+                    connection_.status = "Connect failed";
+                    connection_.detail = "Grove I2C power/mux setup failed";
+                    return false;
+                }
 
                 i2c_device_ = std::make_unique<I2cGroveNfcDevice>();
                 std::string i2c_error;
@@ -4891,11 +4896,15 @@ private:
             return false;
         }
 
-        NfcTransportFactory::set_grove_5v(false);
-        std::this_thread::sleep_for(std::chrono::milliseconds(80));
-        NfcTransportFactory::grove_gpio_enable_bcm(4, true);
-        NfcTransportFactory::set_grove_5v(true);
-        std::this_thread::sleep_for(std::chrono::milliseconds(260));
+        if (!NfcTransportFactory::cycle_grove_i2c_power(80, 260)) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            connection_.connected = false;
+            connection_.device_kind = DeviceKind::NotConnected;
+            connection_.status = "Connect failed";
+            connection_.detail = "Grove I2C power/mux setup failed";
+            if (error) *error = connection_.detail;
+            return false;
+        }
 
         auto new_device = std::make_unique<I2cGroveNfcDevice>();
         std::string i2c_error;
@@ -4945,12 +4954,13 @@ private:
             i2c_device_.reset();
         }
 
-        // Equivalent to unplug/replug: power-cycle Grove 5V and keep mux in I2C mode.
-        NfcTransportFactory::set_grove_5v(false);
-        std::this_thread::sleep_for(std::chrono::milliseconds(150));
-        NfcTransportFactory::grove_gpio_enable_bcm(4, true);
-        NfcTransportFactory::set_grove_5v(true);
-        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        if (!NfcTransportFactory::cycle_grove_i2c_power()) {
+            connection_.connected = false;
+            connection_.device_kind = DeviceKind::NotConnected;
+            connection_.status = "Connect failed";
+            if (error) *error = "Grove I2C power/mux setup failed";
+            return false;
+        }
 
         i2c_device_ = std::make_unique<I2cGroveNfcDevice>();
         std::string i2c_error;

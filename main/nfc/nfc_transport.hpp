@@ -2,6 +2,7 @@
 
 #include "nfc_models.hpp"
 #include "hal/hal_cap_power.hpp"
+#include "hal/hal_grove_power.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -613,22 +614,19 @@ public:
     {
         std::vector<TransportEndpoint> result;
 #if defined(__linux__)
-        // Enable the dedicated Grove 5V rail exposed by the device-tree LED.
-        set_grove_5v(true);
+        // Keep an unpowered module off the shared keyboard/battery I2C bus.
+        // Connect its signal path only after the Grove supply has settled.
+        if (!set_isolated_grove_power(true)) return result;
 
-        // ── Switch GROVE mux to I2C1 mode (BCM4 = G4 = FSW7227 SEL pin) ──
-        // From schematic: SEL=L → UART, SEL=H → I2C1.
-        // Without this the GROVE connector is routed to UART, not I2C,
-        // so GroveNFC can never be found on /dev/i2c-*.
-        grove_gpio_enable_bcm(4, true);
-
-        // Allow the load switch and the NFC module to power up.
-        // GroveNFC M090 / PN532-based modules need ≥200 ms after supply rise
-        // before they respond to I2C traffic.
+        // GroveNFC firmware 0x6A10 first responds around 700 ms after power-on
+        // on the tested module. Allow it to boot before the address-only scan;
+        // open() separately retries the firmware read after a connection reset.
         {
-            struct timespec ts = {0, 300 * 1000 * 1000}; // 300 ms
+            struct timespec ts = {0, 800 * 1000 * 1000}; // 800 ms
             nanosleep(&ts, nullptr);
         }
+
+        if (!set_grove_i2c_mode(true)) return result;
 
         std::vector<std::string> i2c_buses;
         DIR *i2c_scan = opendir("/dev");
@@ -663,17 +661,20 @@ public:
                 const char   *label = ap.second;
                 bool present = false;
                 if (::ioctl(probe_fd, I2C_SLAVE, (long)addr) >= 0) {
-                    // Match i2cdetect behavior:
-                    // EEPROM address range (0x50-0x5F): byte-read probe
-                    //   — write probe would advance the internal pointer.
-                    // All other addresses (incl. 0x48 GroveNFC M090):
-                    //   SMBus quick-write probe (START + ADDR/W + STOP)
-                    //   == Arduino Wire beginTransmission()+endTransmission().
-                    //   A bare read() without a prior register-address write
-                    //   causes M090 to NACK, yielding false-negative.
-                    if (addr >= 0x50 && addr <= 0x5F) {
-                        uint8_t rbuf = 0;
-                        present = (::read(probe_fd, &rbuf, 1) == 1);
+                    // Identify the raw ST25R at 0x50 without writing any
+                    // configuration. Other 0x50 devices are not NFC readers.
+                    // GroveNFC 0x48 uses an address-only quick-write ping; a
+                    // bare read can NACK without a preceding register address.
+                    if (addr == 0x50) {
+                        uint8_t command = 0x7F;  // IC identity register read
+                        uint8_t identity = 0;
+                        struct i2c_msg msgs[2] = {
+                            {addr, 0, 1, &command},
+                            {addr, I2C_M_RD, 1, &identity}
+                        };
+                        struct i2c_rdwr_ioctl_data data = {msgs, 2};
+                        present = (::ioctl(probe_fd, I2C_RDWR, &data) == 2) &&
+                                  ((identity & 0xF8) == 0x28 || (identity & 0xF8) == 0x30);
                     } else {
                         struct i2c_smbus_ioctl_data args{};
                         args.read_write = I2C_SMBUS_WRITE;
@@ -715,6 +716,28 @@ public:
     static bool set_grove_5v(bool enabled)
     {
         return set_power_rail("/sys/class/leds/grove_5v_out/brightness", enabled);
+    }
+
+    // Use the kernel-owned mux control and propagate failures. A best-effort
+    // GPIO export cannot establish that the shared I2C bus is isolated.
+    static bool set_grove_i2c_mode(bool enabled)
+    {
+        return set_power_rail("/sys/class/leds/grove_fun/brightness", enabled);
+    }
+
+    static bool set_isolated_grove_power(bool enabled)
+    {
+        if (!set_grove_i2c_mode(false)) return false;
+        return set_grove_5v(enabled);
+    }
+
+    static bool cycle_grove_i2c_power(int off_ms = 150, int on_ms = 500)
+    {
+        return rfid_board::cycle_grove_i2c_power(
+            [](bool enabled) { return set_grove_i2c_mode(enabled); },
+            [](bool enabled) { return set_grove_5v(enabled); },
+            [](int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); },
+            off_ms, on_ms);
     }
 
     static bool recover_ext_usb(std::string *status = nullptr)

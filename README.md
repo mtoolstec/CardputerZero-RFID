@@ -5,6 +5,20 @@ NFC tags across multiple hardware devices.
 
 ---
 
+## 1.0.6 Grove connection fixes
+
+Grove signals are isolated before power-off and reconnected only after the supply
+settles, including connection recovery and app exit. This avoids an unpowered
+U216 disrupting the shared keyboard/battery I2C bus. NFC Unit `0x50` discovery and
+open use the read-only ST25R3916/3916B IC identity; GroveNFC `0x48` uses its own
+firmware protocol, with bounded retries while its MCU boots. The tested GroveNFC
+firmware `0x6A10` needs about 700 ms after power-on before responding.
+
+Validated with U216 on stock APPLaunch and GroveNFC on gh0st through repeated
+Read-menu connections, clean exits and relaunches, plus 11 device-side regression
+suites. This release does not establish a fix for every reported OS cold-boot
+white screen. See [tests/README.md](tests/README.md) for scope and observations.
+
 ## Hardware and release scope
 
 - **M5 NFC CAP (SPI):** authenticated MIFARE Classic Mini/1K/4K Dump using the shared NFC Unit Crypto1 engine, plus Gen1A, Type 2 (NTAG/Ultralight) and ISO15693 read paths. Ordinary MFC uses enabled user/key-file entries, cached keys and built-in defaults; unknown keys or denied blocks leave explicit partial results and do not enable complete-dump Save. Masked trailer keys are restored only when that exact key authenticated; a full readable-memory Dump does not prove both A/B keys are known. Saved writes retain the Gen1A ACK-only path. NTAG JSON emulation and MFKey32 capture are supported. Encrypted MFC 1K emulation is experimental and disabled by default.

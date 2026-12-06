@@ -212,17 +212,32 @@ public:
             fd_ = -1;
             return false;
         }
-        // Probe: try to read firmware version register — if it fails the device isn't there.
-        uint16_t fw = readSysReg(i2c_reg::FW_VER);
-        if (fw == 0 && errno != 0) {
-            // Attempt a raw 1-byte read as ping (same as GroveNFC::ping)
-            uint8_t dummy = 0;
-            if (::read(fd_, &dummy, 1) < 0) {
-                if (error) *error = std::string("probe 0x") + hex8(addr) + " on " + bus_path + ": no device";
-                ::close(fd_);
-                fd_ = -1;
-                return false;
+        // U216 is a raw ST25R3916, not the GroveNFC register bridge. Sending
+        // GroveNFC's FW_VER address [00 02] would WRITE its IO_CONFIG_1 to 02.
+        // Probe its read-only IC identity instead, accepting 3916 and 3916B.
+        bool present = false;
+        if (is_nfc_unit()) {
+            uint8_t identity = 0;
+            present = st25r_read_reg(0x3F, identity) &&
+                      ((identity & 0xF8) == 0x28 || (identity & 0xF8) == 0x30);
+        } else {
+            // GroveNFC firmware 0x6A10 needs about 700 ms after power-on on
+            // the tested module. The rail can already be stable while the MCU
+            // still NACKs, so wait for a valid register transaction (up to 1 s).
+            uint16_t firmware = 0;
+            for (int attempt = 0; attempt <= 10; ++attempt) {
+                present = readSysReg(i2c_reg::FW_VER, firmware);
+                if (present) break;
+                if (attempt < 10) delay_ms(100);
             }
+        }
+        if (!present) {
+            if (error) *error = std::string("probe 0x") + hex8(addr) + " on " + bus_path +
+                                (is_nfc_unit() ? ": ST25R identity read failed or unsupported IC" :
+                                                 ": firmware register read failed");
+            ::close(fd_);
+            fd_ = -1;
+            return false;
         }
         if (error) error->clear();
         return true;
@@ -1347,7 +1362,15 @@ public:
 
     uint16_t readSysReg(uint16_t reg)
     {
-        if (fd_ < 0) return 0;
+        uint16_t value = 0;
+        (void)readSysReg(reg, value);
+        return value;
+    }
+
+    bool readSysReg(uint16_t reg, uint16_t &value)
+    {
+        value = 0;
+        if (fd_ < 0) return false;
         // Use I2C_RDWR (repeated-start) so no STOP is issued between the
         // register address write and the data read. GroveNFC M090 clears its
         // receive buffer on a STOP, so a plain write()+read() sequence returns
@@ -1359,8 +1382,9 @@ public:
             {addr_, I2C_M_RD, 2, (__u8*)rx}
         };
         struct i2c_rdwr_ioctl_data data = {msgs, 2};
-        if (::ioctl(fd_, I2C_RDWR, &data) < 0) return 0;
-        return (uint16_t(rx[1]) << 8) | rx[0]; // little-endian
+        if (::ioctl(fd_, I2C_RDWR, &data) != 2) return false;
+        value = (uint16_t(rx[1]) << 8) | rx[0]; // little-endian
+        return true;
     }
 
     bool writeData(uint16_t reg, const uint8_t *data, uint16_t len)
@@ -1458,7 +1482,7 @@ private:
             {addr_, I2C_M_RD, 1, (__u8*)&data}
         };
         struct i2c_rdwr_ioctl_data d = {msgs, 2};
-        if (::ioctl(fd_, I2C_RDWR, &d) < 0) return false;
+        if (::ioctl(fd_, I2C_RDWR, &d) != 2) return false;
         val = data;
         return true;
     }

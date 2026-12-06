@@ -407,7 +407,9 @@ int main(void)
         if (route >> value) initial_ext_route = value != 0;
     }
     const bool ext_power = ::nfc_app::NfcTransportFactory::set_ext_5v(true);
-    const bool grove_power = ::nfc_app::NfcTransportFactory::set_grove_5v(true);
+    // Isolate Grove signals before enabling an attached module. Its supply
+    // settles before the selected transport connects it to the shared I2C bus.
+    const bool grove_power = ::nfc_app::NfcTransportFactory::set_isolated_grove_power(true);
     std::printf("[RFID] Expansion power: top=%s grove=%s (route selected by transport)\n",
                 ext_power ? "on" : "failed", grove_power ? "on" : "failed");
     std::fflush(stdout);
@@ -438,6 +440,8 @@ int main(void)
         ::nfc_app::NfcTransportFactory::set_ext_usb_route(initial_ext_route != 0);
     // set_ext_5v retains CAP's shared SPI supply after any CAP setup attempt.
     ::nfc_app::NfcTransportFactory::set_ext_5v(false);
-    ::nfc_app::NfcTransportFactory::set_grove_5v(false);
+    // Leaving an unpowered U216 on I2C also breaks the launcher keyboard and
+    // battery reads, and can carry the failure into the next app launch.
+    ::nfc_app::NfcTransportFactory::set_isolated_grove_power(false);
     return 0;
 }
