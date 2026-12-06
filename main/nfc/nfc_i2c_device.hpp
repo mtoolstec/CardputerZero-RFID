@@ -223,7 +223,8 @@ public:
         } else {
             // GroveNFC firmware 0x6A10 needs about 700 ms after power-on on
             // the tested module. The rail can already be stable while the MCU
-            // still NACKs, so wait for a valid register transaction (up to 1 s).
+            // still NACKs, so retry up to 11 reads at 100 ms intervals.
+            // Synchronous adapter ioctl time is additional to these waits.
             uint16_t firmware = 0;
             for (int attempt = 0; attempt <= 10; ++attempt) {
                 present = readSysReg(i2c_reg::FW_VER, firmware);

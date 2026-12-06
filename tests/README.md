@@ -6,7 +6,8 @@ uses Linux linker wrappers to assert that U216 open sends only the read-only
 `7F` IC identity transaction, accepts ST25R3916 and ST25R3916B, rejects invalid
 identities and incomplete transfers, and does not use stale `errno` or a raw-read
 fallback for GroveNFC firmware reads. GroveNFC firmware reads retry boot-time
-NACKs for at most one second; the test covers delayed readiness and retry limits.
+NACKs up to 11 times at 100 ms intervals; synchronous I2C ioctl time is additional.
+The test covers delayed readiness and retry limits.
 Both are included in `tools/run_tests.py`.
 
 Hardware reproduction on CardputerZero with U216 at `/dev/i2c-1:0x50`:
@@ -47,7 +48,7 @@ observations do not validate the old app's U216 power-cycle behavior.
 Subsequent authorized upgrade trial on this device found that GroveNFC firmware
 `6A10` NACKed at 500/600 ms after power-on, then returned firmware `6A10` (wire bytes
 `10 6A`) at about 700 ms in three measured cycles. Discovery now waits 800 ms;
-open retries its firmware register for at most one second. After this correction,
+open retries its firmware register up to 11 times at 100 ms intervals. After this correction,
 the fixed app passed three launches/exits and six real Read-menu connections to
 `/dev/i2c-1:0x48`, with keyboard reads succeeding throughout and the mux/supply
 off after each exit. The gh0st desktop was restored after testing.
